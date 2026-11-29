@@ -12,12 +12,47 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>g0v.tw | Slack 封存檢視器</title>
+    <script>
+      // Fire the first-paint API requests now instead of after the bundle parses and
+      // React mounts; src/api.ts picks these promises up. Keep the route parsing and
+      // URL encoding in sync with parseLocation() in App.tsx and channelMessagesUrl() in api.ts.
+      (function () {
+        var urls = ['/api/stats', '/api/channels'];
+        var path = location.pathname;
+        try {
+          if (path !== '/channels') {
+            var m = path.match(/^\/channel\/([^/]+)(?:\/(\d{4}-\d{2}))?\/?$/);
+            urls.push(
+              m
+                ? '/api/channel/' + encodeURIComponent(decodeURIComponent(m[1])) + (m[2] ? '/' + m[2] : '')
+                : '/api/channel/C02G2SXKX'
+            );
+          }
+        } catch (e) {}
+        var inflight = {};
+        urls.forEach(function (url) {
+          var req = fetch(url);
+          req.catch(function () {}); // api.ts retries; avoid unhandled-rejection noise
+          inflight[url] = req;
+        });
+        window.__apiPrefetch = inflight;
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- Non-render-blocking: fonts already use display=swap, so don't hold first paint for the CSS -->
     <link
+      rel="preload"
+      as="style"
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
+      onload="this.onload=null;this.rel='stylesheet'"
     />
+    <noscript>
+      <link
+        rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600;700&display=swap"
+      />
+    </noscript>
   </head>
   <body>
     <div id="root"></div>

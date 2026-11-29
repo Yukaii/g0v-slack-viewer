@@ -119,6 +119,9 @@ export const MessageList: React.FC<MessageListProps> = ({
   const initialReadyRef = useRef(false);
   const lastAutoTriggerRef = useRef(0);
   const prevHighlightKeyRef = useRef(highlightRequestKey);
+  // True while the newest message is in view with nothing newer left to page in,
+  // so revalidated messages appended at the bottom keep the feed pinned there
+  const stickToLatestRef = useRef(false);
   const prependAnchorRef = useRef<{
     active: boolean;
     scrollHeight: number;
@@ -256,6 +259,17 @@ export const MessageList: React.FC<MessageListProps> = ({
     return groups;
   }, [visibleMessages, sortOrder]);
 
+  // Keep the feed pinned to the newest message when a refresh appends to it.
+  // Declared before the prepend anchor effect so it can still see an active anchor.
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el || !stickToLatestRef.current || prependAnchorRef.current.active) {
+      return;
+    }
+    if (sortOrder !== 'asc' || !isLatestLoaded) return;
+    el.scrollTop = el.scrollHeight;
+  }, [visibleMessages, sortOrder, isLatestLoaded]);
+
   // Maintain scroll position when messages are prepended at the top
   useLayoutEffect(() => {
     const anchor = prependAnchorRef.current;
@@ -273,6 +287,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   useLayoutEffect(() => {
     initialReadyRef.current = false;
     prependAnchorRef.current.active = false;
+    stickToLatestRef.current = false;
 
     const el = containerRef.current;
     if (!el) return;
@@ -309,6 +324,7 @@ export const MessageList: React.FC<MessageListProps> = ({
       timerA = setTimeout(() => {
         if (isLatestLoaded && sortOrder === 'asc') {
           el.scrollTo({ top: el.scrollHeight });
+          stickToLatestRef.current = true;
         } else {
           el.scrollTo({ top: 0 });
         }
@@ -416,7 +432,12 @@ export const MessageList: React.FC<MessageListProps> = ({
 
   const handleScroll = () => {
     const el = containerRef.current;
-    if (!el || !initialReadyRef.current) return;
+    if (!el) return;
+    stickToLatestRef.current =
+      sortOrder === 'asc' &&
+      isLatestLoaded &&
+      el.scrollHeight - el.scrollTop - el.clientHeight <= 64;
+    if (!initialReadyRef.current) return;
 
     onScrollTopChange?.(channelId, el.scrollTop);
 

@@ -14,12 +14,14 @@ export function createApiApp(): express.Express {
     res.json({ ok: true });
   });
 
+  // Long stale-while-revalidate windows let the CDN answer instantly from its edge
+  // copy and re-scrape upstream (~1s cold) in the background
   app.get('/api/stats', async (_req, res) => {
     try {
       const stats = await getStats();
       res.setHeader(
         'Cache-Control',
-        'public, s-maxage=600, stale-while-revalidate=1800'
+        'public, s-maxage=600, stale-while-revalidate=86400'
       );
       res.json(stats);
     } catch (err) {
@@ -33,7 +35,7 @@ export function createApiApp(): express.Express {
       const channels = await getChannels();
       res.setHeader(
         'Cache-Control',
-        'public, s-maxage=600, stale-while-revalidate=1800'
+        'public, s-maxage=600, stale-while-revalidate=86400'
       );
       res.json({ channels });
     } catch (err) {
@@ -48,7 +50,7 @@ export function createApiApp(): express.Express {
       const data = await getChannelMessages(channelId);
       res.setHeader(
         'Cache-Control',
-        'public, s-maxage=180, stale-while-revalidate=600'
+        'public, s-maxage=180, stale-while-revalidate=3600'
       );
       res.json(data);
     } catch (err) {
@@ -74,7 +76,7 @@ export function createApiApp(): express.Express {
       } else {
         res.setHeader(
           'Cache-Control',
-          'public, s-maxage=180, stale-while-revalidate=600'
+          'public, s-maxage=180, stale-while-revalidate=3600'
         );
       }
       res.json(data);

@@ -70,6 +70,7 @@ import { useIosPwaBlurWorkaround } from './hooks/useIosPwaBlurWorkaround';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { APP_THEMES, getThemeMeta, type AppThemeId } from './utils/themes';
 
+// Duplicated in the boot prefetch script in index.html; keep both in sync
 const DEFAULT_CHANNEL_ID = 'C02G2SXKX'; // #general
 
 interface RouteState {
@@ -79,6 +80,7 @@ interface RouteState {
   highlightTs?: string;
 }
 
+// Mirrored by the boot prefetch script in index.html
 function parseLocation(): RouteState {
   const path = window.location.pathname;
   const params = new URLSearchParams(window.location.search);
@@ -392,14 +394,25 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [paletteMode, preferencesOpen, shortcuts, toggleDesktopSidebar, viewMode]);
 
-  // Load workspace stats & channels on mount
+  // Load workspace stats & channels on mount: paint the last persisted copy
+  // immediately, then swap in the network response only if it differs
   useEffect(() => {
-    fetchStats()
-      .then(setStats)
+    fetchStats((stale) => {
+      setStats(stale);
+      setStatsLoading(false);
+    })
+      .then(({ data, changed }) => {
+        if (changed) setStats(data);
+      })
       .catch((err) => console.warn('Stats load failed:', err))
       .finally(() => setStatsLoading(false));
-    fetchChannels()
-      .then(setChannels)
+    fetchChannels((stale) => {
+      setChannels(stale);
+      setChannelsLoading(false);
+    })
+      .then(({ data, changed }) => {
+        if (changed) setChannels(data);
+      })
       .catch((err) => console.warn('Channels load failed:', err))
       .finally(() => setChannelsLoading(false));
   }, []);
@@ -507,45 +520,93 @@ export const App: React.FC = () => {
       const initialSortOrder = cached ? cached.sortOrder : 'asc';
       const initialShowHidden = cached ? cached.showHiddenReplies : false;
 
-      let data: ChannelDetailResponse;
-      try {
-        data = await fetchChannelMessages(channelId, month);
-      } catch (err) {
-        if (sessionRef.current === mySession) {
-          const fallbackMsg = t.app.failedLoadChannel;
-          setChannelError(err instanceof Error ? err.message : fallbackMsg);
-          setChannelLoading(false);
-        }
-        return;
-      }
+      const applyInitial = (data: ChannelDetailResponse) => {
+        const dedupedMessages = dedupeAndMergeMessages(data.messages);
+        const nextRestore: MessageListRestoreState = {
+          scrollTop: null,
+          sortOrder: initialSortOrder,
+          showHiddenReplies: initialShowHidden,
+          localFilter: '',
+        };
+        const newEntry: CachedChannelState = {
+          detail: data,
+          loadedMonths: [data.activeMonth],
+          loadedMessages: dedupedMessages,
+          prevMonthToLoad: data.previousMonth,
+          nextMonthToLoad: data.nextMonth,
+          lastHighlightTs: ts,
+          ...nextRestore,
+        };
+        setCacheEntry(channelId, newEntry);
+        setChannelDetail(data);
+        setLoadedMonths(newEntry.loadedMonths);
+        setLoadedMessages(newEntry.loadedMessages);
+        setPrevMonthToLoad(newEntry.prevMonthToLoad);
+        setNextMonthToLoad(newEntry.nextMonthToLoad);
+        setListRestoreState(nextRestore);
+        setHighlightRequestKey(ts ? ++highlightSeqRef.current : 0);
+        setRecentIds(recordRecentChannel(channelId));
+        setChannelLoading(false);
+      };
 
-      if (sessionRef.current !== mySession) return;
-      const dedupedMessages = dedupeAndMergeMessages(data.messages);
-      const nextRestore: MessageListRestoreState = {
-        scrollTop: null,
-        sortOrder: initialSortOrder,
-        showHiddenReplies: initialShowHidden,
-        localFilter: '',
+      // Fold a newer network copy into what the persisted copy already rendered,
+      // keeping any months the user paged in while the request was in flight
+      const applyRevalidated = (data: ChannelDetailResponse) => {
+        const entry = channelCacheRef.current.get(channelId);
+        if (!entry) return;
+        const onlyThisMonthLoaded =
+          entry.loadedMonths.length === 1 &&
+          entry.loadedMonths[0] === data.activeMonth;
+        const nextMessages = onlyThisMonthLoaded
+          ? dedupeAndMergeMessages(data.messages)
+          : mergeMessages(entry.loadedMessages, data.messages);
+        const nextMonths = Array.from(
+          new Set([...entry.loadedMonths, data.activeMonth])
+        ).sort();
+        entry.detail = data;
+        entry.loadedMessages = nextMessages;
+        entry.loadedMonths = nextMonths;
+        if (nextMonths[0] === data.activeMonth) {
+          entry.prevMonthToLoad = data.previousMonth;
+        }
+        if (nextMonths[nextMonths.length - 1] === data.activeMonth) {
+          entry.nextMonthToLoad = data.nextMonth;
+        }
+        setChannelDetail(data);
+        setLoadedMessages(nextMessages);
+        setLoadedMonths(nextMonths);
+        setPrevMonthToLoad(entry.prevMonthToLoad);
+        setNextMonthToLoad(entry.nextMonthToLoad);
       };
-      const newEntry: CachedChannelState = {
-        detail: data,
-        loadedMonths: [data.activeMonth],
-        loadedMessages: dedupedMessages,
-        prevMonthToLoad: data.previousMonth,
-        nextMonthToLoad: data.nextMonth,
-        lastHighlightTs: ts,
-        ...nextRestore,
-      };
-      setCacheEntry(channelId, newEntry);
-      setChannelDetail(data);
-      setLoadedMonths(newEntry.loadedMonths);
-      setLoadedMessages(newEntry.loadedMessages);
-      setPrevMonthToLoad(newEntry.prevMonthToLoad);
-      setNextMonthToLoad(newEntry.nextMonthToLoad);
-      setListRestoreState(nextRestore);
-      setHighlightRequestKey(ts ? ++highlightSeqRef.current : 0);
-      setRecentIds(recordRecentChannel(channelId));
-      setChannelLoading(false);
+
+      let shownStale = false;
+      try {
+        const { data, changed } = await fetchChannelMessages(
+          channelId,
+          month,
+          (stale) => {
+            if (sessionRef.current !== mySession) return;
+            shownStale = true;
+            applyInitial(stale);
+          }
+        );
+        if (sessionRef.current !== mySession) return;
+        if (!shownStale) {
+          applyInitial(data);
+        } else if (changed) {
+          applyRevalidated(data);
+        }
+      } catch (err) {
+        if (sessionRef.current !== mySession) return;
+        if (shownStale) {
+          // Offline or upstream down: keep showing the persisted copy
+          console.warn('Channel revalidation failed:', err);
+          return;
+        }
+        const fallbackMsg = t.app.failedLoadChannel;
+        setChannelError(err instanceof Error ? err.message : fallbackMsg);
+        setChannelLoading(false);
+      }
     },
     [setCacheEntry, t.app.failedLoadChannel]
   );
@@ -569,7 +630,7 @@ export const App: React.FC = () => {
     setLoadingPrev(true);
     let data: ChannelDetailResponse;
     try {
-      data = await fetchChannelMessages(targetChannelId, targetMonth);
+      ({ data } = await fetchChannelMessages(targetChannelId, targetMonth));
     } catch (err) {
       console.warn('Failed to load previous month:', err);
       if (sessionRef.current === mySession) {
@@ -612,7 +673,7 @@ export const App: React.FC = () => {
     setLoadingNext(true);
     let data: ChannelDetailResponse;
     try {
-      data = await fetchChannelMessages(targetChannelId, targetMonth);
+      ({ data } = await fetchChannelMessages(targetChannelId, targetMonth));
     } catch (err) {
       console.warn('Failed to load next month:', err);
       if (sessionRef.current === mySession) {
